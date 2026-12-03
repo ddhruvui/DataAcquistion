@@ -37,7 +37,7 @@ def out(m):
 
 
 def pods():
-    r = subprocess.run(["curl", "-sS", "--max-time", "30", "https://rest.runpod.io/v1/pods",
+    r = subprocess.run(["curl", "-sS", "--max-time", "30", "https://api.runpod.io/v2/pods",
                         "-H", f"Authorization: Bearer {KEY}"], capture_output=True, text=True)
     if r.returncode != 0:
         return None

@@ -99,7 +99,7 @@ def grow(step=1):
 
 
 def pods():
-    p = sh(["curl", "-sS", "https://rest.runpod.io/v1/pods", "-H", f"Authorization: Bearer {ENV['RUNPOD_API_KEY']}",
+    p = sh(["curl", "-sS", "https://api.runpod.io/v2/pods", "-H", f"Authorization: Bearer {ENV['RUNPOD_API_KEY']}",
             "-H", "User-Agent: investopediaclaude-runner/1.0"])
     try:
         d = json.loads(p.stdout)

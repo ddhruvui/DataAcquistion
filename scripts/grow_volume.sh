@@ -9,11 +9,11 @@
 : "${RUNPOD_API_KEY:?account rpa_ key, set in runpod/.env}"
 STEP="${1:-1}"
 UA="investopediaclaude-grow/1.0"       # Cloudflare 403s the default Python/curl-less UA; see bootstrap.sh
-cur=$(curl -sS "https://rest.runpod.io/v1/networkvolumes/$RUNPOD_VOLUME_ID" \
+cur=$(curl -sS "https://api.runpod.io/v2/network-volumes/$RUNPOD_VOLUME_ID" \
   -H "Authorization: Bearer $RUNPOD_API_KEY" -H "User-Agent: $UA" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["size"]))')
 new=$((cur + STEP))
 echo "volume $RUNPOD_VOLUME_ID: $cur GB -> $new GB"
-resp=$(curl -sS -w $'\n%{http_code}' -X PATCH "https://rest.runpod.io/v1/networkvolumes/$RUNPOD_VOLUME_ID" \
+resp=$(curl -sS -w $'\n%{http_code}' -X PATCH "https://api.runpod.io/v2/network-volumes/$RUNPOD_VOLUME_ID" \
   -H "Authorization: Bearer $RUNPOD_API_KEY" -H "User-Agent: $UA" -H 'Content-Type: application/json' \
   -d "{\"size\": $new}")
 code=$(printf '%s' "$resp" | tail -n1)
@@ -22,7 +22,7 @@ if [ "$code" != "200" ] && [ "$code" != "201" ]; then
 fi
 for i in $(seq 1 9); do
   sleep 10
-  now=$(curl -sS "https://rest.runpod.io/v1/networkvolumes/$RUNPOD_VOLUME_ID" \
+  now=$(curl -sS "https://api.runpod.io/v2/network-volumes/$RUNPOD_VOLUME_ID" \
     -H "Authorization: Bearer $RUNPOD_API_KEY" -H "User-Agent: $UA" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["size"]))')
   if [ "$now" -ge "$new" ]; then echo "volume now $now GB"; exit 0; fi
 done

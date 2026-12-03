@@ -76,9 +76,17 @@ IMAGE="${RUNPOD_IMAGE:-python:3.11-slim}"
 STORE_LOGS="${STORE_LOGS:-false}"     # when true, the fetcher stores a run log on success (errors always log)
 DRY_RUN="${DRY_RUN:-}"
 
-# CPU flavors RunPod may rent (cpuFlavorPriority defaults to "availability", so it
-# rents whichever listed flavor is free). Valid: cpu3c cpu3g cpu3m cpu5c cpu5g cpu5m.
-FLAVORS="${RUNPOD_CPU_FLAVORS:-[\"cpu3c\",\"cpu3g\",\"cpu3m\",\"cpu5c\",\"cpu5g\",\"cpu5m\"]}"
+# RunPod REST API. v1 (rest.runpod.io/v1) was retired 2026-11-15 and its hostname stopped
+# resolving, so every create failed "Could not resolve host" and the nightly went red
+# (2026-11-30 onward). v2 is the same Bearer key on a different host, with a different body.
+RUNPOD_API="https://api.runpod.io/v2"
+
+# CPU flavors to try, in order. v1 took a list and rented whichever was free; v2's `cpu.id`
+# is ONE flavor and the API does not search for capacity, so attempt_create walks this list.
+# Valid: cpu3c cpu3g cpu3m cpu5c cpu5g cpu5m. RUNPOD_CPU_FLAVORS may be the old JSON-array
+# form (["cpu3c","cpu5c"]) or space/comma separated; both are reduced to a word list here.
+FLAVORS="${RUNPOD_CPU_FLAVORS:-cpu3c cpu3g cpu3m cpu5c cpu5g cpu5m}"
+FLAVORS="$(printf '%s' "$FLAVORS" | tr -d '[]"' | tr ',' ' ')"
 
 # Container disk is host-local scratch, NOT the network volume: every fetcher writes its
 # data to /workspace (the volume), so this only has to hold the image + pip deps (~1-2 GB).
@@ -109,7 +117,7 @@ FAILED=""
 # One pod per vendor at a time: a vendor whose pod is still running (e.g. tiingo's ~5h paced run)
 # is skipped, not doubled — makes a daily `all` idempotent. Fail-open: if the list call errors,
 # RUNNING_PODS is empty and launches proceed.
-RUNNING_PODS=$(curl -sS --max-time 30 https://rest.runpod.io/v1/pods \
+RUNNING_PODS=$(curl -sS --max-time 30 "$RUNPOD_API/pods" \
   -H "Authorization: Bearer ${RUNPOD_API_KEY}" 2>/dev/null) || RUNNING_PODS=""
 
 launch_vendor() {
@@ -297,24 +305,26 @@ launch_vendor() {
   fi
   EXTRA_ENV="${EXTRA_ENV} ${JOB_ENV}"
   # COMPUTE is the only part that differs between a CPU pod and the GPU fallback.
-  build_payload() {   # $1: "" for CPU, else a gpuTypeId
+  # REST v2 body: exactly one of `cpu`/`gpu`; the volume goes in mounts.network; v1's
+  # dockerStartCmd is `cmd` (python:3.11-slim has no ENTRYPOINT, so it is the whole command).
+  # v2 rejects unknown fields with 422, so nothing v1-only may ride along here.
+  build_payload() {   # $1: "cpu" or "gpu"  $2: CPU flavor id or GPU type id
     local COMPUTE
-    if [ -z "$1" ]; then
-      COMPUTE="\"computeType\": \"CPU\", \"vcpuCount\": ${VCPU}, \"cpuFlavorIds\": ${FLAVORS}"
+    if [ "$1" = "cpu" ]; then
+      COMPUTE="\"cpu\": {\"id\": \"$2\", \"vcpuCount\": ${VCPU}}"
     else
-      COMPUTE="\"computeType\": \"GPU\", \"gpuCount\": 1, \"gpuTypeIds\": [\"$1\"]"
+      COMPUTE="\"gpu\": {\"id\": \"$2\", \"count\": 1}"
     fi
     cat <<JSON
 {
   "name": "investopediaclaude-${VENDOR}",
   ${COMPUTE},
-  "cloudType": "SECURE",
-  "imageName": "${IMAGE}",
-  "networkVolumeId": "${RUNPOD_VOLUME_ID}",
-  "containerDiskInGb": ${CONTAINER_DISK},
-  "volumeMountPath": "/workspace",
+  "cloud": "SECURE",
+  "image": "${IMAGE}",
+  "mounts": {"network": [{"volumeId": "${RUNPOD_VOLUME_ID}", "path": "/workspace"}]},
+  "disk": ${CONTAINER_DISK},
   "dataCenterIds": ["${DC}"],
-  "dockerStartCmd": ["bash", "/workspace/code/bootstrap.sh"],
+  "cmd": ["bash", "/workspace/code/bootstrap.sh"],
   "env": {
     "${TOKEN_VAR}": "${TOKEN_VAL}",
     ${EXTRA_ENV}
@@ -334,45 +344,56 @@ launch_vendor() {
 JSON
   }
 
-  # Try CPU first (cheapest); on a capacity refusal walk the GPU list cheapest-first.
+  # Try each CPU flavor first (cheapest); on a capacity refusal walk the GPU list cheapest-first.
+  # v2 status codes (POST /v2/pods docs): 201 placed; 400 = "this combination could not be
+  # placed" (try the next candidate); 422 = body breaks the contract (never retry); 401/403/409
+  # = key, permission or account-limit problems that no other flavor or GPU will fix.
   local KIND
-  attempt_create() {   # $1: "" for CPU, else gpuTypeId
-    PAYLOAD=$(build_payload "$1")
-    RESP=$(curl -sS -w $'\n%{http_code}' -X POST https://rest.runpod.io/v1/pods \
+  attempt_create() {   # $1: "cpu"|"gpu"  $2: flavor id or GPU type id
+    PAYLOAD=$(build_payload "$1" "$2")
+    RESP=$(curl -sS -w $'\n%{http_code}' -X POST "$RUNPOD_API/pods" \
       -H "Authorization: Bearer ${RUNPOD_API_KEY}" \
       -H 'Content-Type: application/json' \
       -d "$PAYLOAD")
     CODE=$(printf '%s' "$RESP" | tail -n1)
     BODY=$(printf '%s' "$RESP" | sed '$d')
-    [ "$CODE" = "200" ] || [ "$CODE" = "201" ]
+    [ "$CODE" = "201" ] || [ "$CODE" = "200" ]
   }
 
   echo "Creating $VENDOR CPU pod in ${DC} ..."
-  KIND="CPU ${VCPU}vCPU"
-  if ! attempt_create ""; then
-    # Only a capacity shortage justifies paying for a GPU; a malformed request or a bad
-    # token must still fail loudly rather than silently retrying six more times.
-    if [ "$GPU_FALLBACK" = "1" ] && printf '%s' "$BODY" | grep -q "no longer any instances\|no instances currently available"; then
-      echo "  no CPU capacity in ${DC} — falling back to the cheapest available GPU" >&2
-      local OLDIFS="$IFS" G
-      IFS='|'
-      for G in $GPU_FALLBACK_TYPES; do
-        IFS="$OLDIFS"
-        [ -n "$G" ] || continue
-        echo "  trying GPU: $G" >&2
-        if attempt_create "$G"; then KIND="GPU $G"; break; fi
-        IFS='|'
-      done
+  local F PLACED=""
+  for F in $FLAVORS; do
+    if attempt_create cpu "$F"; then KIND="CPU $F ${VCPU}vCPU"; PLACED=1; break; fi
+    [ "$CODE" = "400" ] || break      # not a capacity refusal: stop and report it
+    echo "  $F: not placeable in ${DC} (HTTP 400)" >&2
+  done
+  # Only a capacity shortage justifies paying for a GPU; a malformed request or a bad
+  # token must still fail loudly rather than silently retrying six more times.
+  if [ -z "$PLACED" ] && [ "$GPU_FALLBACK" = "1" ] && [ "$CODE" = "400" ]; then
+    echo "  no CPU capacity in ${DC} — falling back to the cheapest available GPU" >&2
+    local OLDIFS="$IFS" G
+    IFS='|'
+    for G in $GPU_FALLBACK_TYPES; do
       IFS="$OLDIFS"
-    fi
+      [ -n "$G" ] || continue
+      echo "  trying GPU: $G" >&2
+      if attempt_create gpu "$G"; then KIND="GPU $G"; PLACED=1; break; fi
+      [ "$CODE" = "400" ] || break
+      IFS='|'
+    done
+    IFS="$OLDIFS"
   fi
 
-  if [ "$CODE" != "200" ] && [ "$CODE" != "201" ]; then
+  if [ -z "$PLACED" ]; then
     echo "$VENDOR pod create failed (HTTP $CODE):" >&2
     echo "$BODY" >&2
-    echo "Hint: if it complains about CPU flavor, set RUNPOD_CPU_FLAVORS in runpod/.env" >&2
-    echo "(valid flavors: cpu3c cpu3g cpu3m cpu5c cpu5g cpu5m)" >&2
-    [ "$GPU_FALLBACK" = "1" ] && echo "GPU fallback also found nothing free in ${DC}." >&2
+    case "$CODE" in
+      000) echo "Never reached $RUNPOD_API (DNS/network) — nothing was tried on RunPod's side." >&2 ;;
+      422) echo "RunPod rejected the request body (contract violation; see 'errors' above)." >&2 ;;
+      400) echo "Hint: if it complains about CPU flavor, set RUNPOD_CPU_FLAVORS in runpod/.env" >&2
+           echo "(valid flavors: cpu3c cpu3g cpu3m cpu5c cpu5g cpu5m)" >&2
+           [ "$GPU_FALLBACK" = "1" ] && echo "GPU fallback also found nothing free in ${DC}." >&2 ;;
+    esac
     return 1
   fi
   echo "  placed on: $KIND"
@@ -392,7 +413,7 @@ JSON
   fi
   echo "Launched $VENDOR pod ${POD_ID:-?} — it will fetch data to ${BUCKET}/ and self-terminate."
 
-  # STARTUP VERIFICATION. `desiredStatus: RUNNING` is NOT proof the job started: RunPod can place a
+  # STARTUP VERIFICATION. `status: RUNNING` is NOT proof the job started: RunPod can place a
   # pod on a bad machine where the container never launches, and it then sits allocated and BILLING
   # with no public IP and no output. Observed repeatedly, once for 70 minutes. The only reliable
   # signal is bootstrap.sh's own log appearing on the volume, so poll for that and relaunch if it
@@ -409,7 +430,7 @@ JSON
   done
   echo "  !! $VENDOR pod $POD_ID produced no bootstrap log in $((i * ${STARTUP_POLL_SEC:-15}))s" >&2
   echo "     (dead RunPod machine — killing it so it stops billing, and retrying once)" >&2
-  curl -sS -X DELETE "https://rest.runpod.io/v1/pods/$POD_ID" \
+  curl -sS -X DELETE "$RUNPOD_API/pods/$POD_ID" \
     -H "Authorization: Bearer ${RUNPOD_API_KEY}" -o /dev/null 2>/dev/null || true
   return 42   # caller relaunches
 }

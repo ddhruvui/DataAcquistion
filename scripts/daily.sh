@@ -81,7 +81,7 @@ gone=0            # consecutive polls with no post pod AND a stale manifest
 recovered=""      # the validate -> m1 rescue has been tried (once)
 for i in $(seq 1 90); do    # poll 5-min, up to 7.5 h
   sleep 300
-  PODS=$(curl -sS --max-time 30 https://rest.runpod.io/v1/pods \
+  PODS=$(curl -sS --max-time 30 https://api.runpod.io/v2/pods \
     -H "Authorization: Bearer ${RUNPOD_API_KEY}" 2>/dev/null) || \
     { say "WARN: pods API unreachable — retrying"; continue; }
   if printf '%s' "$PODS" | grep -qE "investopediaclaude-(post|validate|m1)"; then

@@ -86,7 +86,7 @@ VOLUME_ID = os.environ.get("NETWORK_VOLUME_ID", "")
 RUNPOD_KEY = os.environ.get("RUNPOD_TERMINATE_KEY", "") or os.environ.get("RUNPOD_API_KEY", "")
 STORE_LOGS = os.environ.get("STORE_LOGS", "").strip().lower() in ("1", "true", "yes", "on")
 API = "https://eodhd.com/api"
-UA = "investopediaclaude-intraday/2.0"      # never Python-urllib/*: Cloudflare 1010s it on rest.runpod.io
+UA = "investopediaclaude-intraday/2.0"      # never Python-urllib/*: Cloudflare 1010s it on the RunPod REST API
 CREDITS_PER_REQUEST = 5
 EXIT_NEED_SPACE = 75
 PRODUCER = "fetch_intraday"
@@ -247,7 +247,7 @@ class Space:
             return None
         body = json.dumps({"size": size}).encode() if size is not None else None
         try:
-            st, b = http_get(f"https://rest.runpod.io/v1/networkvolumes/{VOLUME_ID}", method=method, body=body, retries=3,
+            st, b = http_get(f"https://api.runpod.io/v2/network-volumes/{VOLUME_ID}", method=method, body=body, retries=3,
                              headers={"Authorization": f"Bearer {RUNPOD_KEY}", "Content-Type": "application/json"}, timeout=30)
             if st in (200, 201):
                 return json.loads(b.decode())

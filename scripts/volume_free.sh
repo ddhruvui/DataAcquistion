@@ -4,7 +4,7 @@
 # decide whether to grow before launching. Listing 15k objects takes ~10-20s.
 . "$(dirname "$0")/_common.sh"
 : "${RUNPOD_API_KEY:?account rpa_ key, set in runpod/.env}"
-alloc=$(curl -sS "https://rest.runpod.io/v1/networkvolumes/$RUNPOD_VOLUME_ID" \
+alloc=$(curl -sS "https://api.runpod.io/v2/network-volumes/$RUNPOD_VOLUME_ID" \
   -H "Authorization: Bearer $RUNPOD_API_KEY" -H "User-Agent: investopediaclaude-free/1.0" \
   | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["size"]))')
 used_bytes=$(aws s3 ls $S3FLAGS "$BUCKET/" --recursive --summarize | awk '/Total Size/{print $3}')

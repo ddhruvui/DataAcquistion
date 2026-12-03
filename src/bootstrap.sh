@@ -83,7 +83,7 @@ echo "fetch=$ec ($([ $ec -eq 124 ] && echo 'WATCHDOG TIMEOUT' || echo 'exited'))
 sync 2>/dev/null   # flush the tee'd log to the network volume before the pod is destroyed
 
 # TERMINATE. On 2026-09-09 every DELETE from inside a pod started coming back 403; the
-# cause is NOT the pod and NOT the key. Cloudflare fronts rest.runpod.io and now answers
+# cause is NOT the pod and NOT the key. Cloudflare fronts the RunPod REST API and now answers
 # "error code: 1010" (banned browser signature) to the DEFAULT Python User-Agent, and
 # urllib sends `Python-urllib/3.11`. Proof, all from one machine, same key, same URL:
 # urllib default UA -> 403, urllib with any other UA -> 404, curl -> 404, curl FORCED to
@@ -117,7 +117,7 @@ def rest():
     err = "no attempt"
     for ctx in CTXS:
         try:
-            st = u.urlopen(_req("https://rest.runpod.io/v1/pods/" + pid, method="DELETE"),
+            st = u.urlopen(_req("https://api.runpod.io/v2/pods/" + pid, method="DELETE"),
                            timeout=30, context=ctx).status
             if st == 204:
                 return True, "HTTP 204"
