@@ -306,6 +306,12 @@ fi
 # unless a later launch of that vendor exists, which means it was already retried.
 retry_gone_ooms() {
   [ -n "$RELAUNCH" ] || return 0
+  # No launch log yet = nothing launched from this checkout to retry. Not just a shortcut: on a
+  # fresh GitHub runner the file does not exist until launch.sh's first pod, the first watch pass
+  # runs seconds before that, and `vendor="$(awk … missing-file)"` below fails — which under
+  # _common.sh's `set -e` killed the whole reaper silently (run #83, 2026-12-03, whenever a pod
+  # log newer than LOOKBACK_MIN put this loop to work).
+  [ -f "$ROOT/runpod/launched-pods.log" ] || return 0
   local key id vendor newer
   for key in $(printf '%s\n' "$LOGKEYS" | grep -E '^[0-9]{8}T[0-9]{6}Z-.+\.log$' || true); do
     [ "${key%%-*}" \< "$SINCE_STAMP" ] && continue

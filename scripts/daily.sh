@@ -33,7 +33,10 @@ say() { echo "[$(date -u +%H:%M:%SZ)] daily: $*"; }
 # build_m1 2026-09-17) and it lands well inside post's 240-min manifest gate, so a retried
 # vendor still makes it into tonight's build. See reap_pods.sh's header for what is NOT retried.
 REAPER_PID=""
-stop_reaper() { [ -n "$REAPER_PID" ] && kill "$REAPER_PID" 2>/dev/null; return 0; }
+# Never let this fail: _common.sh sets -e, and a `kill` on a reaper that already exited is the
+# last command of an && list, so it used to exit the script 1 from inside the trap — AFTER "DONE"
+# had printed (run #83, 2026-12-03).
+stop_reaper() { if [ -n "$REAPER_PID" ]; then kill "$REAPER_PID" 2>/dev/null || true; fi; return 0; }
 trap stop_reaper EXIT INT TERM
 if [ -z "${NO_REAPER:-}" ] && [ -z "${DRY_RUN:-}" ]; then
   scripts/reap_pods.sh --watch --reap-failed --relaunch &
@@ -122,6 +125,13 @@ done
 
 say "3/3 verify: every vendor manifest fresh (newer than $FLOOR), zero hard failures"
 rc=0; python3 .claude/skills/daily-fetch/scripts/verify_fetch.py "$FLOOR" || rc=$?
+
+# The watching reaper runs to its 9 h deadline, so if it is gone now it died — and with it the
+# OOM retries for this run. Say so instead of letting it vanish without a line in the log.
+if [ -n "$REAPER_PID" ] && ! kill -0 "$REAPER_PID" 2>/dev/null; then
+  wait "$REAPER_PID" 2>/dev/null && rrc=0 || rrc=$?
+  say "WARN: the background reaper exited early (rc=$rrc) — this run had no pod reaping or OOM retries"
+fi
 
 # One last reaper pass so this never returns with a finished pod still billing. Any pod
 # it reports as still running (typically intraday's multi-hour top-up) is left alone.
