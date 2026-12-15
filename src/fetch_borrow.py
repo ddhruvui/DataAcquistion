@@ -152,6 +152,20 @@ def log(msg):
     _LOG_LINES.append(msg)
 
 
+def _body_text(resp):
+    """An HTTP response (or HTTPError) body as text, gunzipped when the server compressed it.
+
+    From 2026-12-07 www.iborrowdesk.com sends `Content-Encoding: gzip` even though urllib never asks
+    for it, and urllib does not decode it: json.loads then failed on the first byte ("Expecting value:
+    line 1 column 1 (char 0)") for every ticker while the HTTP status was a clean 200. The gzip magic
+    is checked as well as the header so a proxy that strips the header cannot bring it back."""
+    raw = resp.read()
+    enc = (resp.headers.get("Content-Encoding") or "").lower() if resp.headers else ""
+    if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", "replace")
+
+
 def _persist_log(kind, manifest=None):
     log_dir = os.path.join(DATA_DIR, "logs")
     os.makedirs(log_dir, exist_ok=True)
@@ -285,7 +299,7 @@ def fetch_iborrowdesk(ticker):
         req = urllib.request.Request(IBD_URL.format(ticker=sym), headers={"User-Agent": IBD_UA})
         try:
             with urllib.request.urlopen(req, timeout=IBD_TIMEOUT, context=_ibd_ctx) as r:
-                return json.loads(r.read().decode("utf-8", "replace"))
+                return json.loads(_body_text(r))
         except urllib.error.URLError as e:
             import ssl
             if _ibd_ctx is not None or not isinstance(getattr(e, "reason", e),
@@ -297,7 +311,7 @@ def fetch_iborrowdesk(ticker):
                 _ibd_ctx_warned = True
             _ibd_ctx = ssl._create_unverified_context()
             with urllib.request.urlopen(req, timeout=IBD_TIMEOUT, context=_ibd_ctx) as r:
-                return json.loads(r.read().decode("utf-8", "replace"))
+                return json.loads(_body_text(r))
 
     # Only dashed symbols get a second attempt, and only on a 404 — a 429/444/503 is the vendor
     # refusing us and must propagate to the Blocked handling, not be retried under another name.
@@ -509,10 +523,10 @@ def _ibd2_request(path, params=None, auth=True):
     for attempt in (1, 2):
         try:
             with urllib.request.urlopen(req, timeout=IBD2_TIMEOUT, context=_ibd2_ctx) as r:
-                return json.loads(r.read().decode("utf-8", "replace"))
+                return json.loads(_body_text(r))
         except urllib.error.HTTPError as e:
             try:
-                body = json.loads(e.read().decode("utf-8", "replace") or "{}")
+                body = json.loads(_body_text(e) or "{}")
             except ValueError:
                 body = {}
             body = body if isinstance(body, dict) else {}
