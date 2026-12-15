@@ -207,6 +207,12 @@ launch_vendor() {
       # ONLY that backfill + its validation (no snapshot, no free pull; manifest _run_history_v2.json).
       EXTRA_CONFIGS="tickers.json intraday.json"
       JOB_ENV="\"IBORROWDESK_API_KEY\": \"${IBORROWDESK_API_KEY:-}\", \"BORROW_V2_ONLY\": \"${BORROW_V2_ONLY:-}\","
+      # Free-history pacing/budget overrides, forwarded ONLY when set: fetch_borrow.py int()s them, so
+      # an empty value would crash it. For a catch-up pass over the whole universe after missed nights:
+      #   IBORROWDESK_MAX_REQUESTS=600 IBORROWDESK_PHASE_BUDGET_SEC=14400 scripts/launch.sh borrow
+      for v in IBORROWDESK_MAX_REQUESTS IBORROWDESK_PHASE_BUDGET_SEC IBORROWDESK_PACE_SEC; do
+        if [ -n "${!v:-}" ]; then JOB_ENV="${JOB_ENV} \"$v\": \"${!v}\","; fi
+      done
       TOKEN_VAR="IBKR_FTP_USER";      TOKEN_VAL="${IBKR_FTP_USER:-shortstock}" ;;
     calendar)
       # The only fetcher with a pip dep: exchange_calendars (D-11 needs FUTURE sessions).
