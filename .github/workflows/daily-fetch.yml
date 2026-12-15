@@ -108,3 +108,44 @@ jobs:
           path: runpod/*.log
           if-no-files-found: ignore
           retention-days: 14
+
+      # If anything above failed, put a reminder on the TaskAtHand todo list so a missed night
+      # doesn't go unnoticed: a "Run cron to acquire stock data" task under the "Cron" header, due
+      # today (New York). Idempotent — a re-run that fails again the same day won't add a second copy.
+      # TaskAtHand's own nightly cron deletes the task once it's done, and then the emptied header.
+      - name: add TaskAtHand reminder on failure
+        if: failure()
+        env:
+          BASE_URL: https://task-at-hand-be.vercel.app
+          HEADER_NAME: Cron
+          TASK_NAME: Run cron to acquire stock data
+        run: |
+          set -euo pipefail
+          today=$(TZ=America/New_York date +%F)
+          api() {
+            curl --fail-with-body --silent --show-error \
+              --retry 3 --retry-delay 10 --retry-all-errors --max-time 60 \
+              -H "Content-Type: application/json" "$@"
+          }
+
+          header_id=$(api "$BASE_URL/headers" \
+            | jq -r --arg n "$HEADER_NAME" 'map(select(.name == $n)) | first | ._id // empty')
+          if [ -z "$header_id" ]; then
+            header_id=$(api -X POST "$BASE_URL/headers" \
+              -d "$(jq -n --arg n "$HEADER_NAME" '{name: $n}')" | jq -r '._id')
+            echo "Created header \"$HEADER_NAME\" ($header_id)"
+          fi
+
+          existing=$(api "$BASE_URL/tasks?headerId=$header_id" \
+            | jq --arg n "$TASK_NAME" --arg d "$today" \
+              '[.[] | select(.name == $n and .ecd.type == "date" and .ecd.value == $d)] | length')
+          if [ "$existing" != "0" ]; then
+            echo "\"$TASK_NAME\" for $today already exists, nothing to add."
+            exit 0
+          fi
+
+          api -X POST "$BASE_URL/tasks" -d "$(jq -n \
+            --arg n "$TASK_NAME" --arg h "$header_id" --arg d "$today" \
+            '{name: $n, headerId: $h, ecd: {type: "date", value: $d}}')"
+          echo
+          echo "Created \"$TASK_NAME\" due $today"
