@@ -113,8 +113,11 @@ jobs:
       # doesn't go unnoticed: a "Run cron to acquire stock data" task under the "Cron" header, due
       # today (New York). Idempotent — a re-run that fails again the same day won't add a second copy.
       # TaskAtHand's own nightly cron deletes the task once it's done, and then the emptied header.
-      - name: add TaskAtHand reminder on failure
-        if: failure()
+      # cancelled() covers the job-level timeout: at timeout-minutes (355) GitHub cancels the job rather
+      # than failing a step, and the minutes left before the 6 h hard cap are enough to run this. It
+      # also fires on a manual cancel of a running job, which equally means no data that night.
+      - name: add TaskAtHand reminder on failure or timeout
+        if: failure() || cancelled()
         env:
           BASE_URL: https://task-at-hand-be.vercel.app
           HEADER_NAME: Cron
